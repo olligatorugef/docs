@@ -1,0 +1,133 @@
+---
+title: "Connecting AI Assistants (MCP)"
+description: "Turn on the Panel's MCP endpoint so AI assistants like Claude, ChatGPT or Cursor can read your servers with your permissions, and connect them with an account API key."
+---
+
+The Panel has an [MCP](https://modelcontextprotocol.io) endpoint: AI assistants that speak the Model Context Protocol (Claude, ChatGPT, Cursor, VS Code and others) can use it to list your servers, read their details, live resource usage and activity, and answer questions about them.
+
+An assistant connected this way acts as **you**: it sees the servers you can see, and on each server only what your subuser permissions allow. It can never do more than your account can do in the Panel.
+
+<Admonition type="info" title="Read only for now">
+    The tools available today only read. Tools that change things (power, console, files, backups...) will come in later releases.
+</Admonition>
+
+## Turn on MCP
+
+MCP is off by default. An admin turns it on:
+
+1. In the admin area, go to **Settings** → **Misc**.
+2. In the **MCP (AI assistants)** section, turn on **Enable MCP**. The endpoint address is shown under the toggle: `https://<your panel>/mcp`.
+3. Save.
+
+While MCP is off, `/mcp` answers `404 Not Found`.
+
+The same section sets the rate limit: by default an API key can make **120 MCP requests per minute**. It can also be set in the `.env` file:
+
+```ini title="/var/www/pelican/.env"
+PANEL_MCP_ENABLED=true
+APP_API_MCP_RATELIMIT=120
+APP_API_MCP_RATELIMIT_PERIOD=1
+```
+
+## Create an API key
+
+Assistants sign in with an **account API key**, the same kind you use for the client API:
+
+1. Open your profile (top right) and go to the **API Keys** tab.
+2. Create a key. Give it a description such as "Claude", and optionally limit the IPs it works from.
+3. Copy the key (it starts with `pacc_`). It is shown only once.
+
+<Admonition type="warning">
+    Anyone with this key can use the Panel as you. Use one key per assistant, so you can delete one without touching the others, and never paste a key into a chat.
+</Admonition>
+
+Application API keys (`papp_`, from the admin area) are refused: MCP tools always act as a user. Being signed in to the Panel in your browser is not enough either: requests to `/mcp` need the key.
+
+## Connect your assistant
+
+Every client needs the same two things: the endpoint URL and an `Authorization: Bearer <key>` header. Replace `panel.example.com` and `pacc_...` below with your own.
+
+<Tabs>
+    <TabItem value="claude-code" label="Claude Code">
+        ```bash
+        claude mcp add --transport http pelican https://panel.example.com/mcp \
+          --header "Authorization: Bearer pacc_..."
+        ```
+    </TabItem>
+    <TabItem value="cursor" label="Cursor">
+        ```json title="~/.cursor/mcp.json"
+        {
+          "mcpServers": {
+            "pelican": {
+              "url": "https://panel.example.com/mcp",
+              "headers": { "Authorization": "Bearer pacc_..." }
+            }
+          }
+        }
+        ```
+    </TabItem>
+    <TabItem value="vscode" label="VS Code">
+        ```json title=".vscode/mcp.json"
+        {
+          "servers": {
+            "pelican": {
+              "type": "http",
+              "url": "https://panel.example.com/mcp",
+              "headers": { "Authorization": "Bearer pacc_..." }
+            }
+          }
+        }
+        ```
+    </TabItem>
+    <TabItem value="other" label="Other clients">
+        Add a remote MCP server using the **Streamable HTTP** transport, with the URL `https://panel.example.com/mcp` and the header `Authorization: Bearer pacc_...`.
+
+        Clients that can only start local servers can go through [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
+
+        ```json
+        {
+          "mcpServers": {
+            "pelican": {
+              "command": "npx",
+              "args": ["mcp-remote", "https://panel.example.com/mcp", "--header", "Authorization: Bearer pacc_..."]
+            }
+          }
+        }
+        ```
+    </TabItem>
+</Tabs>
+
+To check the connection, ask the assistant "Who am I on the Pelican panel?". It should answer with your username.
+
+## Tools
+
+| Tool | What it does | Permission needed |
+|:-----|:-------------|:------------------|
+| `whoami` | Your username, email, whether you are an admin, the API key in use and how many servers you can reach | - |
+| `list-servers` | The servers you own or are a subuser of, with their id, status, node, egg, address and limits. Admins can add the servers they manage. Optional search on the name or description | - |
+| `get-server` | One server's details. Its allocations and startup command are only shown with the matching permissions | Allocations: `allocation.read`, startup command: `startup.read` |
+| `get-server-resources` | Live state (running, offline...) and usage: CPU, memory, disk, network, uptime | - |
+| `get-server-activity` | The server's recent activity, newest first, optionally filtered by event (e.g. `server:power`). IP addresses are only shown where the activity page would show them | `activity.read` |
+
+As in the client API, a server that is suspended, installing, restoring a backup or being transferred only answers `get-server`.
+
+## What it looks like in the Panel
+
+Everything an assistant does through MCP is logged like any other action, with a robot icon and **· via MCP** after the event on the activity pages, so you can always tell what was done by an assistant.
+
+To disconnect an assistant, delete its API key in **Profile** → **API Keys**.
+
+## Add tools from a plugin
+
+[Plugins](/docs/panel/advanced/plugins) can add their own tools. A tool is a [laravel/mcp](https://laravel.com/docs/mcp) tool class; register it from the `register` function of your plugin's service provider:
+
+```php title="MyPluginProvider.php"
+use App\Mcp\Servers\PelicanServer;
+
+public function register(): void
+{
+    PelicanServer::registerTools(MyPluginTool::class);
+}
+```
+
+Your tool must check permissions itself, as the Panel's tools do: use `$request->user()` and the same policies and subuser permissions as your plugin's pages. Mark tools that only read with `#[IsReadOnly]`, so clients can tell them apart.
